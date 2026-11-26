@@ -27,8 +27,11 @@
 library;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+// SDK Material apps use a distinct Theme inherited widget on Flutter 3.50.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as sdk_material show Theme;
 import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Defines the direction of the shimmer gradient movement.
 ///
@@ -260,7 +263,7 @@ class Shimmer extends StatefulWidget {
 
   /// An optional external controller to synchronize or manage the animation state.
   ///
-  /// If provided, this [Shimmer] will listen to the controller's notifications.
+  /// The caller owns the controller and disposes it after detaching its widgets.
   final ShimmerController? controller;
 
   /// The animation curve applied to the gradient movement.
@@ -342,6 +345,7 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
 
   int _completedLoops = 0;
   bool _reducedMotion = false;
+  bool _manuallyPaused = false;
 
   /// The animation with curve applied. Exposed for [AnimatedBuilder].
   Animation<double> get _animation => _curvedAnimation ?? _controller;
@@ -356,8 +360,12 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
 
-    _controller = AnimationController(vsync: this, duration: widget.period)
-      ..addStatusListener(_handleStatus);
+    _controller = AnimationController(
+      vsync: this,
+      duration: widget.period,
+      // The widget handles the MediaQuery preference, including explicit opt-out.
+      animationBehavior: AnimationBehavior.preserve,
+    )..addStatusListener(_handleStatus);
 
     _curvedAnimation = CurvedAnimation(
       parent: _controller,
@@ -378,9 +386,13 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   void didUpdateWidget(covariant Shimmer oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (widget.period != oldWidget.period) {
-      _controller.duration = widget.period;
+    if (widget.period != oldWidget.period ||
+        widget.loop != oldWidget.loop ||
+        (widget.loop <= 0 && widget.bounce != oldWidget.bounce)) {
+      // A running simulation retains its original period and repeat mode.
+      _controller.stop();
     }
+    _controller.duration = widget.period;
 
     if (widget.curve != oldWidget.curve) {
       _curvedAnimation?.dispose();
@@ -397,6 +409,10 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller?.removeListener(_handleExternalControllerChange);
       widget.controller?.addListener(_handleExternalControllerChange);
+    }
+    if (widget.controller != oldWidget.controller ||
+        widget.enabled != oldWidget.enabled) {
+      _manuallyPaused = false;
     }
 
     _updateReducedMotion();
@@ -416,20 +432,13 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   // ---------------------------
 
   void _updateReducedMotion() {
-    if (!widget.respectReducedMotion) {
-      _reducedMotion = false;
-      return;
-    }
-
-    // Efficiently checks the media query.
-    // If context is not available (rare in didChangeDependencies), defaults to false.
-    final bool reduce = (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
-
-    _reducedMotion = reduce;
+    _reducedMotion =
+        widget.respectReducedMotion &&
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
   }
 
   bool get _shouldAnimate {
-    if (_reducedMotion) return false;
+    if (_reducedMotion || _manuallyPaused) return false;
     if (!widget.enabled) return false;
 
     final ShimmerController? external = widget.controller;
@@ -445,6 +454,7 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   void _handleExternalControllerChange() {
     if (!mounted) return;
     if (widget.controller?.isDisposed ?? false) return;
+    _manuallyPaused = false;
     _syncAnimation();
   }
 
@@ -500,6 +510,7 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   }
 
   void _handleStatus(AnimationStatus status) {
+    if (!_shouldAnimate) return;
     // Infinite looping with bounce: reverse at each end.
     if (widget.loop <= 0) {
       if (widget.bounce) {
@@ -526,17 +537,22 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
     }
   }
 
-  /// Manually starts the animation from the beginning.
+  /// Restarts the configured loops from the beginning when motion is enabled.
   void start() {
-    _completedLoops = 0;
-    _controller.forward(from: 0.0);
+    reset();
+    _manuallyPaused = false;
+    _syncAnimation();
   }
 
-  /// Manually stops the animation at the current frame.
-  void stop() => _controller.stop(canceled: false);
+  /// Pauses at the current frame until [start] or a change in playback controls.
+  void stop() {
+    _manuallyPaused = true;
+    _controller.stop(canceled: false);
+  }
 
-  /// Resets the animation to the beginning and clears the loop count.
+  /// Pauses at the beginning and clears the completed loop count.
   void reset() {
+    _manuallyPaused = true;
     _completedLoops = 0;
     _controller.reset();
   }
@@ -707,7 +723,7 @@ class _ShimmerRenderBox extends RenderProxyBox {
       return;
     }
 
-    assert(needsCompositing);
+    assert(needsCompositing, 'The shimmer shader mask requires compositing.');
 
     final Rect shaderRect = _calculateShaderRect(childSize);
     final Shader shader = _getOrCreateShader(shaderRect);
@@ -914,42 +930,96 @@ class ShimmerLoading extends StatelessWidget {
   /// The duration of the cross-fade if [fadeTransition] is true.
   final Duration fadeDuration;
 
-  /// Whether to disable animation if the user has requested reduced motion.
+  /// Whether reduced motion freezes the shimmer and skips the loading cross-fade.
   final bool respectReducedMotion;
+
+  static Brightness _themeBrightness(BuildContext context) {
+    final sdk = sdk_material.Theme.of(context).brightness;
+    final standalone = Theme.of(context).brightness;
+    if (sdk == standalone) return sdk;
+
+    // Each library sees only its own Theme. A subtree can contain both types.
+    var brightness = sdk;
+    context.visitAncestorElements((element) {
+      if (element.widget is Theme) {
+        brightness = standalone;
+        return false;
+      }
+      return element.widget is! sdk_material.Theme;
+    });
+    return brightness;
+  }
+
+  Widget _buildPlaceholder(BuildContext context) {
+    final dark =
+        (baseColor == null || highlightColor == null) &&
+        _themeBrightness(context) == Brightness.dark;
+    return Shimmer.fromColors(
+      baseColor:
+          baseColor ?? (dark ? Colors.grey.shade800 : Colors.grey.shade300),
+      highlightColor:
+          highlightColor ??
+          (dark ? Colors.grey.shade700 : Colors.grey.shade100),
+      direction: direction,
+      period: period,
+      bounce: bounce,
+      curve: curve,
+      respectReducedMotion: respectReducedMotion,
+      child: placeholder,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    // Dark mode defaults: darker base, slightly lighter highlight.
-    final defaultBase = isDark ? Colors.grey.shade800 : Colors.grey.shade300;
-    final defaultHighlight = isDark
-        ? Colors.grey.shade700
-        : Colors.grey.shade100;
-
-    final effectiveBase = baseColor ?? defaultBase;
-    final effectiveHighlight = highlightColor ?? defaultHighlight;
-
-    final Widget current = isLoading
-        ? Shimmer.fromColors(
-            baseColor: effectiveBase,
-            highlightColor: effectiveHighlight,
-            direction: direction,
-            period: period,
-            bounce: bounce,
-            curve: curve,
-            respectReducedMotion: respectReducedMotion,
-            child: placeholder,
-          )
-        : child;
-
-    if (!fadeTransition) return current;
-
-    // Uses a ValueKey to ensure the AnimatedSwitcher detects the change.
-    return AnimatedSwitcher(
+    final reduced =
+        respectReducedMotion &&
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    return _LoadingTransition(
+      isLoading: isLoading,
+      animate: fadeTransition && !reduced,
       duration: fadeDuration,
-      child: KeyedSubtree(key: ValueKey<bool>(isLoading), child: current),
+      child: isLoading ? _buildPlaceholder(context) : child,
+    );
+  }
+}
+
+class _LoadingTransition extends StatefulWidget {
+  const _LoadingTransition({
+    required this.isLoading,
+    required this.animate,
+    required this.duration,
+    required this.child,
+  });
+
+  final bool isLoading;
+  final bool animate;
+  final Duration duration;
+  final Widget child;
+
+  @override
+  State<_LoadingTransition> createState() => _LoadingTransitionState();
+}
+
+class _LoadingTransitionState extends State<_LoadingTransition> {
+  // Keep the current child mounted when a motion change removes an active fade.
+  GlobalKey _currentKey = GlobalKey();
+
+  @override
+  void didUpdateWidget(_LoadingTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isLoading != oldWidget.isLoading) _currentKey = GlobalKey();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = KeyedSubtree(key: _currentKey, child: widget.child);
+    if (!widget.animate) return current;
+    return AnimatedSwitcher(
+      duration: widget.duration,
+      child: KeyedSubtree(
+        key: ValueKey<bool>(widget.isLoading),
+        child: current,
+      ),
     );
   }
 }

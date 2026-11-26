@@ -10,43 +10,51 @@ permissions:
 
 jobs:
   test-stable:
-    name: Test on stable
+    name: Test on ${{ matrix.name }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: stable
+            version: ''
+          - name: Flutter 3.38.5
+            version: '3.38.5'
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
+          flutter-version: ${{ matrix.version }}
       - name: Version channel check
-        if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'dev')
+        env:
+          LANE: ${{ github.base_ref || github.ref_name }}
         run: |
-          if git diff --name-only "origin/${{ github.base_ref }}"...HEAD | grep -q '^pubspec.yaml$'; then
-            version=$(awk '/^version:/ {print $2}' pubspec.yaml)
-            if [ "${{ github.base_ref }}" = "main" ]; then
-              if echo "$version" | grep -q '-'; then
-                echo "Main requires a stable version (no pre-release suffix)."
-                exit 1
-              fi
-            else
-              if ! echo "$version" | grep -q '-'; then
-                echo "Dev requires a pre-release version suffix (e.g. -dev.1)."
-                exit 1
-              fi
-            fi
-          else
-            echo "pubspec.yaml not changed; skipping version channel check."
+          version=$(awk '/^version:/ {print $2}' pubspec.yaml)
+          case "$LANE" in
+            main) pattern='^[0-9]+\.[0-9]+\.[0-9]+$' ;;
+            dev) pattern='^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$' ;;
+            *) exit 0 ;;
+          esac
+          if ! [[ "${version%%+*}" =~ $pattern ]]; then
+            echo "Version $version is invalid for $LANE."
+            exit 1
           fi
       - name: Pub get
         run: flutter pub get
       - name: Check formatting
+        if: matrix.name == 'stable'
         run: dart format --output=none --set-exit-if-changed .
       - name: Analyze
         run: flutter analyze
       - name: Test
+        run: flutter test
+      - name: Test example
+        working-directory: example
         run: flutter test
 
   test-beta:
@@ -55,9 +63,11 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: beta
       - name: Pub get
@@ -68,15 +78,20 @@ jobs:
         run: flutter analyze
       - name: Test
         run: flutter test
+      - name: Test example
+        working-directory: example
+        run: flutter test
 
   pana:
     name: Pana
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
       - name: Install webp tools
@@ -88,20 +103,6 @@ jobs:
       - name: Add pub cache to PATH
         run: echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
       - name: Install pana
-        run: dart pub global activate pana
+        run: dart pub global activate pana 0.23.14
       - name: Run pana
-        run: |
-          pana --json > pana.json
-          python3 - <<'PY'
-          import json
-          with open('pana.json') as f:
-            data = json.load(f)
-          scores = data.get('scores', {})
-          granted = scores.get('grantedPoints', 0)
-          max_points = scores.get('maxPoints', 0)
-          if max_points == 0:
-            raise SystemExit('pana did not report scores; failing.')
-          if granted != max_points:
-            raise SystemExit(f'pana score {granted}/{max_points} (full score required).')
-          print(f'pana score {granted}/{max_points}')
-          PY
+        run: pana --exit-code-threshold 0 .

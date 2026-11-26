@@ -1,9 +1,171 @@
-import 'package:flutter/material.dart';
+// Exercise apps that still use the SDK Material theme on current Flutter.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as sdk_material show Theme, ThemeData;
 import 'package:flutter_shimmer_effects/flutter_shimmer_effects.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   group('ShimmerLoading', () {
+    testWidgets('uses the nearest SDK or standalone Material theme', (
+      tester,
+    ) async {
+      const loading = ShimmerLoading(
+        isLoading: true,
+        placeholder: SizedBox(),
+        child: SizedBox(),
+      );
+      Future<Color> baseColor(Widget subtree) async {
+        await tester.pumpWidget(
+          Directionality(textDirection: TextDirection.ltr, child: subtree),
+        );
+        final gradient =
+            tester.widget<Shimmer>(find.byType(Shimmer)).gradient
+                as LinearGradient;
+        return gradient.colors.first;
+      }
+
+      expect(
+        await baseColor(
+          sdk_material.Theme(
+            data: sdk_material.ThemeData.dark(),
+            child: loading,
+          ),
+        ),
+        Colors.grey.shade800,
+      );
+      expect(
+        await baseColor(
+          sdk_material.Theme(
+            data: sdk_material.ThemeData.dark(),
+            child: Theme(data: ThemeData.light(), child: loading),
+          ),
+        ),
+        Colors.grey.shade300,
+      );
+      expect(
+        await baseColor(
+          Theme(
+            data: ThemeData.dark(),
+            child: sdk_material.Theme(
+              data: sdk_material.ThemeData.light(),
+              child: loading,
+            ),
+          ),
+        ),
+        Colors.grey.shade300,
+      );
+    });
+
+    Widget loading({
+      required bool isLoading,
+      required bool reduced,
+      required Widget child,
+      bool respectReducedMotion = true,
+    }) {
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduced),
+          child: ShimmerLoading(
+            isLoading: isLoading,
+            respectReducedMotion: respectReducedMotion,
+            fadeDuration: const Duration(seconds: 2),
+            placeholder: const Text('Placeholder'),
+            child: child,
+          ),
+        ),
+      );
+    }
+
+    testWidgets(
+      'reduced motion settles an in-flight fade and retains content state',
+      (tester) async {
+        final child = StatefulBuilder(
+          builder: (context, setState) => const Text('Content'),
+        );
+        await tester.pumpWidget(
+          loading(isLoading: true, reduced: false, child: child),
+        );
+        await tester.pumpWidget(
+          loading(isLoading: false, reduced: false, child: child),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.text('Placeholder'), findsOneWidget);
+        final contentState = tester.state(find.byType(StatefulBuilder));
+
+        await tester.pumpWidget(
+          loading(isLoading: false, reduced: true, child: child),
+        );
+        expect(find.text('Placeholder'), findsNothing);
+        expect(tester.state(find.byType(StatefulBuilder)), same(contentState));
+        await tester.pumpWidget(
+          loading(isLoading: false, reduced: false, child: child),
+        );
+        expect(find.text('Placeholder'), findsNothing);
+        expect(tester.state(find.byType(StatefulBuilder)), same(contentState));
+
+        await tester.pumpWidget(
+          loading(isLoading: true, reduced: true, child: child),
+        );
+        expect(find.text('Content'), findsNothing);
+        await tester.pumpWidget(
+          loading(isLoading: false, reduced: true, child: child),
+        );
+        expect(find.text('Placeholder'), findsNothing);
+        expect(find.text('Content'), findsOneWidget);
+      },
+    );
+
+    testWidgets('rapid loading changes preserve a caller-owned content key', (
+      tester,
+    ) async {
+      final key = GlobalKey();
+      final child = StatefulBuilder(
+        key: key,
+        builder: (context, setState) => const Text('Content'),
+      );
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: false, child: child),
+      );
+      final original = key.currentState;
+      expect(original, isNotNull);
+      await tester.pumpWidget(
+        loading(isLoading: true, reduced: false, child: child),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: false, child: child),
+      );
+      expect(tester.takeException(), isNull);
+      expect(key.currentState, same(original));
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: true, child: child),
+      );
+      expect(key.currentState, same(original));
+      expect(find.text('Placeholder'), findsNothing);
+    });
+
+    testWidgets('opting out keeps the cross-fade under reduced motion', (
+      tester,
+    ) async {
+      Future<void> show(bool isLoading) => tester.pumpWidget(
+        loading(
+          isLoading: isLoading,
+          reduced: true,
+          respectReducedMotion: false,
+          child: const Text('Content'),
+        ),
+      );
+      await show(true);
+      await show(false);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Placeholder'), findsOneWidget);
+      expect(find.text('Content'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('Placeholder'), findsNothing);
+    });
+
     testWidgets('uses default light colors in light mode', (tester) async {
       await tester.pumpWidget(
         MaterialApp(

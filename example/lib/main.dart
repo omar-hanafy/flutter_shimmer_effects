@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_shimmer_effects/flutter_shimmer_effects.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() => runApp(const MyApp());
 
@@ -81,7 +81,7 @@ class ExamplesHomePage extends StatelessWidget {
   }
 
   void _navigate(BuildContext context, Widget page) {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
   }
 }
 
@@ -674,7 +674,7 @@ class _ListLoadingPageState extends State<ListLoadingPage> {
   Future<void> _loadData() async {
     setState(() => _users = null);
     // Simulate network delay
-    await Future.delayed(const Duration(seconds: 2));
+    await Future<void>.delayed(const Duration(seconds: 2));
     if (!mounted) return;
     setState(() {
       _users = List.generate(
