@@ -62,6 +62,7 @@ void main() {
       required bool reduced,
       required Widget child,
       bool respectReducedMotion = true,
+      bool fade = true,
     }) {
       return Directionality(
         textDirection: TextDirection.ltr,
@@ -70,6 +71,7 @@ void main() {
           child: ShimmerLoading(
             isLoading: isLoading,
             respectReducedMotion: respectReducedMotion,
+            fadeTransition: fade,
             fadeDuration: const Duration(seconds: 2),
             placeholder: const Text('Placeholder'),
             child: child,
@@ -117,6 +119,29 @@ void main() {
       },
     );
 
+    testWidgets('motion changes preserve the bounds of settled content', (
+      tester,
+    ) async {
+      final child = SizedBox(key: UniqueKey(), width: 40, height: 20);
+      final finder = find.byKey(child.key!);
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: false, child: child),
+      );
+      final bounds = tester.getRect(finder);
+      expect(bounds.size, const Size(40, 20));
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: true, child: child),
+      );
+      expect(tester.getRect(finder), bounds);
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: true, fade: false, child: child),
+      );
+      expect(
+        tester.getRect(finder),
+        tester.getRect(find.byType(ShimmerLoading)),
+      );
+    });
+
     testWidgets('rapid loading changes preserve a caller-owned content key', (
       tester,
     ) async {
@@ -139,6 +164,15 @@ void main() {
       );
       expect(tester.takeException(), isNull);
       expect(key.currentState, same(original));
+      await tester.pump(const Duration(milliseconds: 25));
+      await tester.pumpWidget(
+        loading(isLoading: true, reduced: false, child: child),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(
+        loading(isLoading: false, reduced: false, child: child),
+      );
+      expect(key.currentState, same(original));
       await tester.pumpWidget(
         loading(isLoading: false, reduced: true, child: child),
       );
@@ -149,6 +183,11 @@ void main() {
     testWidgets('opting out keeps the cross-fade under reduced motion', (
       tester,
     ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
       Future<void> show(bool isLoading) => tester.pumpWidget(
         loading(
           isLoading: isLoading,
@@ -159,9 +198,17 @@ void main() {
       );
       await show(true);
       await show(false);
-      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
       expect(find.text('Placeholder'), findsOneWidget);
       expect(find.text('Content'), findsOneWidget);
+      final fade = tester.widget<FadeTransition>(
+        find.ancestor(
+          of: find.text('Content'),
+          matching: find.byType(FadeTransition),
+        ),
+      );
+      expect(fade.opacity.value, closeTo(0.5, 0.01));
       await tester.pump(const Duration(seconds: 2));
       expect(find.text('Placeholder'), findsNothing);
     });

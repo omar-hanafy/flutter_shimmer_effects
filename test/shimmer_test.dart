@@ -47,6 +47,36 @@ ShimmerState _state(WidgetTester tester) => tester.state(find.byType(Shimmer));
 
 void main() {
   testWidgets(
+    'changing period on the final frame delivers one callback safely',
+    (tester) async {
+      var completions = 0;
+      var period = _period;
+      late StateSetter rebuild;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (context, setState) {
+            rebuild = setState;
+            return _shimmer(
+              loop: 1,
+              period: period,
+              onComplete: () => setState(() => completions++),
+            );
+          },
+        ),
+      );
+      await tester.pump(_period);
+      rebuild(() => period = _period * 2);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 5));
+      expect(completions, 1);
+      expect(_state(tester).isAnimating, isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pump(period);
+      expect(completions, 1);
+    },
+  );
+
+  testWidgets(
     'a finite shimmer that opts out keeps its period under a system motion request',
     (tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue =

@@ -38,8 +38,12 @@ jobs:
           [[ "${version%%+*}" =~ $pattern ]]
           tag="$package-v$version"
           if git show-ref --verify --quiet "refs/tags/$tag"; then
-            echo "Tag $tag already exists."
-            exit 1
+            if [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]]; then
+              echo "Tag $tag belongs to another commit."
+              exit 1
+            fi
+          else
+            echo "push_tag=true" >> "$GITHUB_OUTPUT"
           fi
           awk -v heading="## [$version]" '
             index($0, heading) == 1 { found = 1; next }
@@ -50,7 +54,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Push release tag
-        if: steps.release.outputs.tag != ''
+        if: steps.release.outputs.push_tag == 'true'
         env:
           GH_TOKEN: ${{ secrets.TAG_PUSH_PAT }}
           TAG: ${{ steps.release.outputs.tag }}
@@ -65,6 +69,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
+          if gh release view "$TAG" --json tagName >/dev/null; then
+            exit 0
+          fi
           args=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md")
           if [[ "$GITHUB_REF_NAME" == dev ]]; then args+=(--prerelease); fi
           gh release create "$TAG" "${args[@]}"

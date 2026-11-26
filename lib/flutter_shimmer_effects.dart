@@ -31,6 +31,7 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' as sdk_material show Theme;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Defines the direction of the shimmer gradient movement.
@@ -488,8 +489,8 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
       return;
     }
 
-    // Finite loops: restart from 0 if at the end.
-    if (_controller.value >= 1.0) {
+    // The value may reach 1 a frame before Flutter reports completion.
+    if (_controller.isCompleted) {
       _controller.forward(from: 0.0);
       return;
     }
@@ -532,8 +533,17 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
     if (_completedLoops < widget.loop) {
       _controller.forward(from: 0.0);
     } else {
-      // Completed requested loops.
-      widget.onAnimationComplete?.call();
+      final callback = widget.onAnimationComplete;
+      if (callback == null) return;
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        // Resuming at 1 can complete synchronously while the parent is building.
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (mounted) callback();
+        });
+      } else {
+        callback();
+      }
     }
   }
 
@@ -902,12 +912,10 @@ class ShimmerLoading extends StatelessWidget {
   /// The "skeleton" widget to display while loading.
   final Widget placeholder;
 
-  /// Optional override for the shimmer base color. Defaults to
-  /// `Colors.grey.shade300`.
+  /// The shimmer base color, defaulting to grey 300 in light themes and 800 in dark themes.
   final Color? baseColor;
 
-  /// Optional override for the shimmer highlight color. Defaults to
-  /// `Colors.grey.shade100`.
+  /// The highlight color, defaulting to grey 100 in light themes and 700 in dark themes.
   final Color? highlightColor;
 
   /// Direction of the shimmer animation.
@@ -976,8 +984,8 @@ class ShimmerLoading extends StatelessWidget {
         (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     return _LoadingTransition(
       isLoading: isLoading,
-      animate: fadeTransition && !reduced,
-      duration: fadeDuration,
+      fade: fadeTransition,
+      duration: reduced ? Duration.zero : fadeDuration,
       child: isLoading ? _buildPlaceholder(context) : child,
     );
   }
@@ -986,13 +994,13 @@ class ShimmerLoading extends StatelessWidget {
 class _LoadingTransition extends StatefulWidget {
   const _LoadingTransition({
     required this.isLoading,
-    required this.animate,
+    required this.fade,
     required this.duration,
     required this.child,
   });
 
   final bool isLoading;
-  final bool animate;
+  final bool fade;
   final Duration duration;
   final Widget child;
 
@@ -1000,26 +1008,75 @@ class _LoadingTransition extends StatefulWidget {
   State<_LoadingTransition> createState() => _LoadingTransitionState();
 }
 
-class _LoadingTransitionState extends State<_LoadingTransition> {
-  // Keep the current child mounted when a motion change removes an active fade.
-  GlobalKey _currentKey = GlobalKey();
+class _LoadingTransitionState extends State<_LoadingTransition>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _contentOpacity;
+  late final Animation<double> _placeholderOpacity;
+  Widget? _outgoing;
+
+  @override
+  void initState() {
+    super.initState();
+    _contentOpacity = AnimationController(
+      vsync: this,
+      duration: widget.duration,
+      value: widget.isLoading ? 0 : 1,
+      animationBehavior: AnimationBehavior.preserve,
+    )..addStatusListener(_onStatus);
+    _placeholderOpacity = ReverseAnimation(_contentOpacity);
+  }
 
   @override
   void didUpdateWidget(_LoadingTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isLoading != oldWidget.isLoading) _currentKey = GlobalKey();
+    _contentOpacity.duration = widget.duration;
+    final target = widget.isLoading ? 0.0 : 1.0;
+    if (!widget.fade ||
+        widget.duration == Duration.zero ||
+        _contentOpacity.value == target) {
+      _outgoing = null;
+      if (_contentOpacity.isAnimating || _contentOpacity.value != target) {
+        _contentOpacity.value = target;
+      }
+    } else if (widget.isLoading != oldWidget.isLoading) {
+      _outgoing = oldWidget.child;
+      if (widget.isLoading) {
+        _contentOpacity.reverse();
+      } else {
+        _contentOpacity.forward();
+      }
+    }
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (_outgoing != null && (status.isCompleted || status.isDismissed)) {
+      setState(() => _outgoing = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    _contentOpacity.dispose();
+    super.dispose();
+  }
+
+  Widget _fade(bool isLoading, Widget child) {
+    return FadeTransition(
+      key: ValueKey<bool>(isLoading),
+      opacity: isLoading ? _placeholderOpacity : _contentOpacity,
+      child: child,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final current = KeyedSubtree(key: _currentKey, child: widget.child);
-    if (!widget.animate) return current;
-    return AnimatedSwitcher(
-      duration: widget.duration,
-      child: KeyedSubtree(
-        key: ValueKey<bool>(widget.isLoading),
-        child: current,
-      ),
+    return Stack(
+      alignment: Alignment.center,
+      fit: widget.fade ? StackFit.loose : StackFit.passthrough,
+      children: [
+        if (_outgoing case final child?) _fade(!widget.isLoading, child),
+        _fade(widget.isLoading, widget.child),
+      ],
     );
   }
 }
