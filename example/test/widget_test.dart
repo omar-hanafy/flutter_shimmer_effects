@@ -1,30 +1,38 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
+import 'package:flutter_shimmer_effects/flutter_shimmer_effects.dart';
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:shimmer_effects_example/main.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
+  testWidgets('gallery controls pause and restart all three shimmers', (
+    tester,
+  ) async {
     await tester.pumpWidget(const MyApp());
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+    await tester.tap(find.text('ShimmerController'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final shimmers = tester
+        .stateList<ShimmerState>(find.byType(Shimmer))
+        .toList();
+    expect(shimmers, hasLength(3));
+    expect(shimmers.every((shimmer) => shimmer.isAnimating), isTrue);
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await tester.pump();
+    final paused = shimmers.map((shimmer) => shimmer.value).toList();
+    expect(shimmers.every((shimmer) => !shimmer.isAnimating), isTrue);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(shimmers.map((shimmer) => shimmer.value), orderedEquals(paused));
+
+    await tester.tap(find.text('Start'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    for (var i = 0; i < shimmers.length; i++) {
+      expect(shimmers[i].isAnimating, isTrue);
+      expect(shimmers[i].value, isNot(paused[i]));
+    }
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Shimmer Examples'), findsOneWidget);
   });
 }

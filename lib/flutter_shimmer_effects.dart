@@ -27,8 +27,12 @@
 library;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+// SDK Material apps use a distinct Theme inherited widget on Flutter 3.50.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart' as sdk_material show Theme;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Defines the direction of the shimmer gradient movement.
 ///
@@ -260,7 +264,7 @@ class Shimmer extends StatefulWidget {
 
   /// An optional external controller to synchronize or manage the animation state.
   ///
-  /// If provided, this [Shimmer] will listen to the controller's notifications.
+  /// The caller owns the controller and disposes it after detaching its widgets.
   final ShimmerController? controller;
 
   /// The animation curve applied to the gradient movement.
@@ -342,6 +346,7 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
 
   int _completedLoops = 0;
   bool _reducedMotion = false;
+  bool _manuallyPaused = false;
 
   /// The animation with curve applied. Exposed for [AnimatedBuilder].
   Animation<double> get _animation => _curvedAnimation ?? _controller;
@@ -356,8 +361,12 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   void initState() {
     super.initState();
 
-    _controller = AnimationController(vsync: this, duration: widget.period)
-      ..addStatusListener(_handleStatus);
+    _controller = AnimationController(
+      vsync: this,
+      duration: widget.period,
+      // The widget handles the MediaQuery preference, including explicit opt-out.
+      animationBehavior: AnimationBehavior.preserve,
+    )..addStatusListener(_handleStatus);
 
     _curvedAnimation = CurvedAnimation(
       parent: _controller,
@@ -378,9 +387,13 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   void didUpdateWidget(covariant Shimmer oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (widget.period != oldWidget.period) {
-      _controller.duration = widget.period;
+    if (widget.period != oldWidget.period ||
+        widget.loop != oldWidget.loop ||
+        (widget.loop <= 0 && widget.bounce != oldWidget.bounce)) {
+      // A running simulation retains its original period and repeat mode.
+      _controller.stop();
     }
+    _controller.duration = widget.period;
 
     if (widget.curve != oldWidget.curve) {
       _curvedAnimation?.dispose();
@@ -397,6 +410,10 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
     if (widget.controller != oldWidget.controller) {
       oldWidget.controller?.removeListener(_handleExternalControllerChange);
       widget.controller?.addListener(_handleExternalControllerChange);
+    }
+    if (widget.controller != oldWidget.controller ||
+        widget.enabled != oldWidget.enabled) {
+      _manuallyPaused = false;
     }
 
     _updateReducedMotion();
@@ -416,20 +433,13 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   // ---------------------------
 
   void _updateReducedMotion() {
-    if (!widget.respectReducedMotion) {
-      _reducedMotion = false;
-      return;
-    }
-
-    // Efficiently checks the media query.
-    // If context is not available (rare in didChangeDependencies), defaults to false.
-    final bool reduce = (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
-
-    _reducedMotion = reduce;
+    _reducedMotion =
+        widget.respectReducedMotion &&
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
   }
 
   bool get _shouldAnimate {
-    if (_reducedMotion) return false;
+    if (_reducedMotion || _manuallyPaused) return false;
     if (!widget.enabled) return false;
 
     final ShimmerController? external = widget.controller;
@@ -445,6 +455,7 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   void _handleExternalControllerChange() {
     if (!mounted) return;
     if (widget.controller?.isDisposed ?? false) return;
+    _manuallyPaused = false;
     _syncAnimation();
   }
 
@@ -478,8 +489,8 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
       return;
     }
 
-    // Finite loops: restart from 0 if at the end.
-    if (_controller.value >= 1.0) {
+    // The value may reach 1 a frame before Flutter reports completion.
+    if (_controller.isCompleted) {
       _controller.forward(from: 0.0);
       return;
     }
@@ -500,6 +511,7 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
   }
 
   void _handleStatus(AnimationStatus status) {
+    if (!_shouldAnimate) return;
     // Infinite looping with bounce: reverse at each end.
     if (widget.loop <= 0) {
       if (widget.bounce) {
@@ -521,22 +533,36 @@ class ShimmerState extends State<Shimmer> with SingleTickerProviderStateMixin {
     if (_completedLoops < widget.loop) {
       _controller.forward(from: 0.0);
     } else {
-      // Completed requested loops.
-      widget.onAnimationComplete?.call();
+      final callback = widget.onAnimationComplete;
+      if (callback == null) return;
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        // Resuming at 1 can complete synchronously while the parent is building.
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (mounted) callback();
+        });
+      } else {
+        callback();
+      }
     }
   }
 
-  /// Manually starts the animation from the beginning.
+  /// Restarts the configured loops from the beginning when motion is enabled.
   void start() {
-    _completedLoops = 0;
-    _controller.forward(from: 0.0);
+    reset();
+    _manuallyPaused = false;
+    _syncAnimation();
   }
 
-  /// Manually stops the animation at the current frame.
-  void stop() => _controller.stop(canceled: false);
+  /// Pauses at the current frame until [start] or a change in playback controls.
+  void stop() {
+    _manuallyPaused = true;
+    _controller.stop(canceled: false);
+  }
 
-  /// Resets the animation to the beginning and clears the loop count.
+  /// Pauses at the beginning and clears the completed loop count.
   void reset() {
+    _manuallyPaused = true;
     _completedLoops = 0;
     _controller.reset();
   }
@@ -707,7 +733,7 @@ class _ShimmerRenderBox extends RenderProxyBox {
       return;
     }
 
-    assert(needsCompositing);
+    assert(needsCompositing, 'The shimmer shader mask requires compositing.');
 
     final Rect shaderRect = _calculateShaderRect(childSize);
     final Shader shader = _getOrCreateShader(shaderRect);
@@ -886,12 +912,10 @@ class ShimmerLoading extends StatelessWidget {
   /// The "skeleton" widget to display while loading.
   final Widget placeholder;
 
-  /// Optional override for the shimmer base color. Defaults to
-  /// `Colors.grey.shade300`.
+  /// The shimmer base color, defaulting to grey 300 in light themes and 800 in dark themes.
   final Color? baseColor;
 
-  /// Optional override for the shimmer highlight color. Defaults to
-  /// `Colors.grey.shade100`.
+  /// The highlight color, defaulting to grey 100 in light themes and 700 in dark themes.
   final Color? highlightColor;
 
   /// Direction of the shimmer animation.
@@ -914,42 +938,147 @@ class ShimmerLoading extends StatelessWidget {
   /// The duration of the cross-fade if [fadeTransition] is true.
   final Duration fadeDuration;
 
-  /// Whether to disable animation if the user has requested reduced motion.
+  /// Whether reduced motion freezes the shimmer and skips the loading cross-fade.
   final bool respectReducedMotion;
+
+  static Brightness _themeBrightness(BuildContext context) {
+    final sdk = sdk_material.Theme.of(context).brightness;
+    final standalone = Theme.of(context).brightness;
+    if (sdk == standalone) return sdk;
+
+    // Each library sees only its own Theme. A subtree can contain both types.
+    var brightness = sdk;
+    context.visitAncestorElements((element) {
+      if (element.widget is Theme) {
+        brightness = standalone;
+        return false;
+      }
+      return element.widget is! sdk_material.Theme;
+    });
+    return brightness;
+  }
+
+  Widget _buildPlaceholder(BuildContext context) {
+    final dark =
+        (baseColor == null || highlightColor == null) &&
+        _themeBrightness(context) == Brightness.dark;
+    return Shimmer.fromColors(
+      baseColor:
+          baseColor ?? (dark ? Colors.grey.shade800 : Colors.grey.shade300),
+      highlightColor:
+          highlightColor ??
+          (dark ? Colors.grey.shade700 : Colors.grey.shade100),
+      direction: direction,
+      period: period,
+      bounce: bounce,
+      curve: curve,
+      respectReducedMotion: respectReducedMotion,
+      child: placeholder,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    // Dark mode defaults: darker base, slightly lighter highlight.
-    final defaultBase = isDark ? Colors.grey.shade800 : Colors.grey.shade300;
-    final defaultHighlight = isDark
-        ? Colors.grey.shade700
-        : Colors.grey.shade100;
-
-    final effectiveBase = baseColor ?? defaultBase;
-    final effectiveHighlight = highlightColor ?? defaultHighlight;
-
-    final Widget current = isLoading
-        ? Shimmer.fromColors(
-            baseColor: effectiveBase,
-            highlightColor: effectiveHighlight,
-            direction: direction,
-            period: period,
-            bounce: bounce,
-            curve: curve,
-            respectReducedMotion: respectReducedMotion,
-            child: placeholder,
-          )
-        : child;
-
+    final current = isLoading ? _buildPlaceholder(context) : child;
     if (!fadeTransition) return current;
+    final reduced =
+        respectReducedMotion &&
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    return _LoadingTransition(
+      isLoading: isLoading,
+      duration: reduced ? Duration.zero : fadeDuration,
+      child: current,
+    );
+  }
+}
 
-    // Uses a ValueKey to ensure the AnimatedSwitcher detects the change.
-    return AnimatedSwitcher(
-      duration: fadeDuration,
-      child: KeyedSubtree(key: ValueKey<bool>(isLoading), child: current),
+class _LoadingTransition extends StatefulWidget {
+  const _LoadingTransition({
+    required this.isLoading,
+    required this.duration,
+    required this.child,
+  });
+
+  final bool isLoading;
+  final Duration duration;
+  final Widget child;
+
+  @override
+  State<_LoadingTransition> createState() => _LoadingTransitionState();
+}
+
+class _LoadingTransitionState extends State<_LoadingTransition>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _contentOpacity;
+  late final Animation<double> _placeholderOpacity;
+  Widget? _outgoing;
+
+  @override
+  void initState() {
+    super.initState();
+    _contentOpacity = AnimationController(
+      vsync: this,
+      duration: widget.duration,
+      value: widget.isLoading ? 0 : 1,
+      animationBehavior: AnimationBehavior.preserve,
+    )..addStatusListener(_onStatus);
+    _placeholderOpacity = ReverseAnimation(_contentOpacity);
+  }
+
+  @override
+  void didUpdateWidget(_LoadingTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _contentOpacity.duration = widget.duration;
+    final target = widget.isLoading ? 0.0 : 1.0;
+    if (widget.duration == Duration.zero || _contentOpacity.value == target) {
+      _outgoing = null;
+      if (_contentOpacity.isAnimating || _contentOpacity.value != target) {
+        _contentOpacity.value = target;
+      }
+    } else if (widget.isLoading != oldWidget.isLoading) {
+      _outgoing = oldWidget.child;
+      if (widget.isLoading) {
+        _contentOpacity.reverse();
+      } else {
+        _contentOpacity.forward();
+      }
+    }
+  }
+
+  void _onStatus(AnimationStatus status) {
+    if (_outgoing != null && (status.isCompleted || status.isDismissed)) {
+      setState(() => _outgoing = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    _contentOpacity.dispose();
+    super.dispose();
+  }
+
+  Widget _fade(bool isLoading, Widget child) {
+    return FadeTransition(
+      key: ValueKey<bool>(isLoading),
+      opacity: isLoading ? _placeholderOpacity : _contentOpacity,
+      child: IgnorePointer(
+        ignoring: isLoading != widget.isLoading,
+        child: child,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Keep the same paint order when a fade reverses between two visible frames.
+    final placeholder = widget.isLoading ? widget.child : _outgoing;
+    final content = widget.isLoading ? _outgoing : widget.child;
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        if (placeholder != null) _fade(true, placeholder),
+        if (content != null) _fade(false, content),
+      ],
     );
   }
 }
