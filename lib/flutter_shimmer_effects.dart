@@ -979,14 +979,15 @@ class ShimmerLoading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final current = isLoading ? _buildPlaceholder(context) : child;
+    if (!fadeTransition) return current;
     final reduced =
         respectReducedMotion &&
         (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     return _LoadingTransition(
       isLoading: isLoading,
-      fade: fadeTransition,
       duration: reduced ? Duration.zero : fadeDuration,
-      child: isLoading ? _buildPlaceholder(context) : child,
+      child: current,
     );
   }
 }
@@ -994,13 +995,11 @@ class ShimmerLoading extends StatelessWidget {
 class _LoadingTransition extends StatefulWidget {
   const _LoadingTransition({
     required this.isLoading,
-    required this.fade,
     required this.duration,
     required this.child,
   });
 
   final bool isLoading;
-  final bool fade;
   final Duration duration;
   final Widget child;
 
@@ -1031,9 +1030,7 @@ class _LoadingTransitionState extends State<_LoadingTransition>
     super.didUpdateWidget(oldWidget);
     _contentOpacity.duration = widget.duration;
     final target = widget.isLoading ? 0.0 : 1.0;
-    if (!widget.fade ||
-        widget.duration == Duration.zero ||
-        _contentOpacity.value == target) {
+    if (widget.duration == Duration.zero || _contentOpacity.value == target) {
       _outgoing = null;
       if (_contentOpacity.isAnimating || _contentOpacity.value != target) {
         _contentOpacity.value = target;
@@ -1064,18 +1061,23 @@ class _LoadingTransitionState extends State<_LoadingTransition>
     return FadeTransition(
       key: ValueKey<bool>(isLoading),
       opacity: isLoading ? _placeholderOpacity : _contentOpacity,
-      child: child,
+      child: IgnorePointer(
+        ignoring: isLoading != widget.isLoading,
+        child: child,
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    // Keep the same paint order when a fade reverses between two visible frames.
+    final placeholder = widget.isLoading ? widget.child : _outgoing;
+    final content = widget.isLoading ? _outgoing : widget.child;
     return Stack(
       alignment: Alignment.center,
-      fit: widget.fade ? StackFit.loose : StackFit.passthrough,
       children: [
-        if (_outgoing case final child?) _fade(!widget.isLoading, child),
-        _fade(widget.isLoading, widget.child),
+        if (placeholder != null) _fade(true, placeholder),
+        if (content != null) _fade(false, content),
       ],
     );
   }

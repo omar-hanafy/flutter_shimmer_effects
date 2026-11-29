@@ -1,6 +1,9 @@
+import 'dart:ui' as ui;
+
 // Exercise apps that still use the SDK Material theme on current Flutter.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart' as sdk_material show Theme, ThemeData;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_shimmer_effects/flutter_shimmer_effects.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -140,6 +143,129 @@ void main() {
         tester.getRect(finder),
         tester.getRect(find.byType(ShimmerLoading)),
       );
+    });
+
+    testWidgets('disabled fades pass an Expanded child directly to its Row', (
+      tester,
+    ) async {
+      const key = ValueKey('expanded content');
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
+              width: 120,
+              height: 30,
+              child: Row(
+                children: [
+                  SizedBox(width: 20),
+                  ShimmerLoading(
+                    isLoading: false,
+                    fadeTransition: false,
+                    placeholder: SizedBox(),
+                    child: Expanded(child: SizedBox(key: key, height: 30)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byKey(key)), const Size(100, 30));
+    });
+
+    testWidgets('reversing an in-flight fade preserves the painted pixel', (
+      tester,
+    ) async {
+      const key = ValueKey('overlap');
+      Future<void> show(bool isLoading) => tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: RepaintBoundary(
+              key: key,
+              child: ColoredBox(
+                color: const Color(0xff000000),
+                child: SizedBox(
+                  width: 8,
+                  height: 8,
+                  child: ShimmerLoading(
+                    isLoading: isLoading,
+                    fadeDuration: const Duration(seconds: 2),
+                    baseColor: const Color(0xffff0000),
+                    highlightColor: const Color(0xffff0000),
+                    placeholder: const ColoredBox(
+                      color: Color(0xffffffff),
+                      child: SizedBox.expand(),
+                    ),
+                    child: const ColoredBox(
+                      color: Color(0xff0000ff),
+                      child: SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      Future<List<int>?> pixel() => tester.runAsync(() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        final image = await boundary.toImage();
+        try {
+          final bytes = await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          );
+          return List.generate(4, (i) => bytes!.getUint8(i));
+        } finally {
+          image.dispose();
+        }
+      });
+
+      await show(true);
+      await show(false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      final halfway = (await pixel())!;
+      expect(halfway[0], inInclusiveRange(1, 254));
+      expect(halfway[2], inInclusiveRange(1, 254));
+      await show(true);
+      expect(await pixel(), halfway);
+      await tester.pump(const Duration(seconds: 2));
+      expect(await pixel(), [255, 0, 0, 255]);
+    });
+
+    testWidgets('the active branch receives taps during a fade reversal', (
+      tester,
+    ) async {
+      String? tapped;
+      Widget target(String name) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => tapped = name,
+        child: const SizedBox.expand(),
+      );
+      Future<void> show(bool isLoading) => tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: ShimmerLoading(
+            isLoading: isLoading,
+            placeholder: target('placeholder'),
+            child: target('content'),
+          ),
+        ),
+      );
+      await show(true);
+      await show(false);
+      await tester.pump(const Duration(milliseconds: 100));
+      final center = tester.getCenter(find.byType(ShimmerLoading));
+      await tester.tapAt(center);
+      expect(tapped, 'content');
+      await show(true);
+      await tester.tapAt(center);
+      expect(tapped, 'placeholder');
     });
 
     testWidgets('rapid loading changes preserve a caller-owned content key', (

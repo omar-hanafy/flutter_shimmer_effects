@@ -69,7 +69,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
-          if gh release view "$TAG" --json tagName >/dev/null; then
+          if is_draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$is_draft" != false ]]; then
+              echo "Release $TAG exists as a draft. Publish the draft before retrying."
+              exit 1
+            fi
             exit 0
           fi
           args=(--verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md")
